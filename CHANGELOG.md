@@ -7,6 +7,16 @@ Any noticeable change gets an entry at the top, in the same change: something
 new, something that works differently, something that moved, or anything
 someone has to act on.
 
+## 2026-12-25 · A requeued issue starts with a fresh build prompt
+
+The first build of each run now gets the new plan alone. The previous run's
+review and test output stay on disk until validation replaces them. Each retry
+gets feedback from the round that just failed.
+
+Files: `scripts/loop.py`, `tests/test_loop.py`.
+
+**Do:** nothing.
+
 ## 2026-12-25 · Get me started, whether or not you write code
 
 Say "get me started" and the new `orientation` skill asks what you'd like to hand
