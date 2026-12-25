@@ -7,6 +7,16 @@ Any noticeable change gets an entry at the top, in the same change: something
 new, something that works differently, something that moved, or anything
 someone has to act on.
 
+## 2026-12-25 · Preview the queue without losing unfinished work
+
+`./factory run --dry-run` now skips completed epics without changing labels
+or posting comments. It leaves the last run's status, stop request, processes
+and uncommitted edits alone. The next real run still handles recovery.
+
+Files: `scripts/loop.py`, `tests/test_loop.py`.
+
+**Do:** nothing. Use `--dry-run` to see which issue the loop would take.
+
 ## 2026-12-25 · Get me started, whether or not you write code
 
 Say "get me started" and the new `orientation` skill asks what you'd like to hand
