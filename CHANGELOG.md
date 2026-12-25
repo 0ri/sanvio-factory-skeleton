@@ -7,6 +7,19 @@ Any noticeable change gets an entry at the top, in the same change: something
 new, something that works differently, something that moved, or anything
 someone has to act on.
 
+## 2026-12-25 · Skip an issue when its sub-issues can't be read
+
+If the lookup fails or GitHub returns an unreadable sub-issue, the loop logs
+the error and leaves the issue ready. It skips that issue for the rest of the
+pass, even as another epic's first child, and checks the next eligible issue.
+A dry run makes the same choice.
+
+Files: `scripts/loop.py`, `scripts/adapters/repo/github.py`, `tests/test_loop.py`,
+`tests/test_adapters.py`.
+
+**Do:** If a run with `--issue` exited after this error, rerun it once the
+tracker can list sub-issues again. A running loop retries on its next poll.
+
 ## 2026-12-25 · Get me started, whether or not you write code
 
 Say "get me started" and the new `orientation` skill asks what you'd like to hand
