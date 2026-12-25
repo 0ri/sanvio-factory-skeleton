@@ -229,10 +229,18 @@ One issue is one turn of five steps:
 | Validate | The loop runs your tests itself, then a fresh agent reads the plan, the diff and the test output and ends with `VERDICT: PASS` or `VERDICT: FIX` |
 | Scale | On a pass, it opens a pull request that closes the issue. What went wrong goes to `.loop/lessons.md`, where the `learn` skill turns a repeated mistake into a rule |
 
-A round passes only when the tests pass **and** the reviewer says PASS. After
-`max_rounds` failures the issue is labelled `loop-blocked` and the loop moves
-on, unless `stop_on_block` is `true` (below). Everything a round produced is in
-`.loop/issue-N/`.
+A round passes when the tests pass and the reviewer exits 0 with PASS.
+A failing test command, even one that exits 124, still gets a review. Failed
+tests, FIX or a reviewer that exits 0 without a verdict send the change back
+to Build. After `max_rounds` failures the loop labels the issue `loop-blocked`
+and moves on unless `stop_on_block` is `true` (below).
+
+If the tests time out, the loop skips review and blocks the issue immediately.
+It also blocks if the reviewer times out or exits nonzero, even if it printed
+PASS. In either case `review` is `null` in `.loop/status.json`. The loop skips
+`post:validate` and runs `post:issue` with outcome `blocked`. Check
+`test-output.txt` or `review-error.txt` in `.loop/issue-N/`, fix the problem
+on the machine that ran the loop, then replace `loop-blocked` with `loop-ready`.
 
 ### Epics
 

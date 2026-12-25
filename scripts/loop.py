@@ -13,8 +13,8 @@ One pass is one turn of the flywheel:
     Validate  this script runs your tests, a second fresh agent reviews the diff
     Scale     on PASS open a pull request, note what went wrong, take the next one
 
-Build and Validate repeat up to max_rounds. Then the issue is labelled
-loop-blocked and the loop moves on without it.
+Build and Validate repeat up to max_rounds. The loop blocks the issue
+immediately if tests time out or the reviewer times out or exits nonzero.
 
 Watch it with:  tail -f .loop/loop.log   ("log_level" in loop.json says how much it holds)
 The same state, for a tool to read, is in .loop/status.json: what's waiting, what each
@@ -34,8 +34,9 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -440,10 +441,22 @@ FIX_MACHINE = "fix what stopped it on the machine that ran it (its log is {where
 def block_comment(number, why, rounds, cfg, fix=FIX_TICKET, where=".loop"):
     """Why it stopped and how to put it back. The reason is the loop's own words, never agent output."""
     took = " after {} round{}".format(rounds, "" if rounds == 1 else "s") if rounds else ""
-    return ("The loop stopped on this issue{took}: {why}. The plan, test output and review are in "
+    return ("The loop stopped on this issue{took}: {why}. The files from this run are in "
             "{where}/issue-{n}/ on the machine that ran it. To try again, {fix}, then take {blocked} off and put "
             "{ready} back.").format(took=took, why=why, n=number, fix=fix.format(where=where), where=where,
                                     blocked=cfg["blocked_label"], ready=cfg["ready_label"])
+
+
+class TimeoutCode(int):
+    """Keep sh's exit code 124 for callers, but distinguish a timeout from a program that exited 124."""
+
+
+def snapshot_output(stream):
+    """Read only the bytes already flushed, even if another process still has a handle."""
+    length = os.fstat(stream.fileno()).st_size
+    stream.seek(0)
+    text = stream.read(length).decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 class Loop:
@@ -598,42 +611,55 @@ class Loop:
         """(exit code, combined output), or with apart (exit code, stdout, stderr). A missing command or a
         timeout is a code, not a crash, its message on stderr.
 
-        The command runs in a process group of its own, which a timeout, a Ctrl-C or a SIGTERM ends whole, so
-        nothing it started keeps running. which names an agent or the test command: while it runs, .loop/child
+        A timeout, Ctrl-C or SIGTERM ends the command's process group. A detached child can outlive it.
+        which names an agent or the test command: while it runs, .loop/child
         records it, so a run killed outright leaves recover() what to end."""
         name, began = which or command_name(cmd, shell), time.monotonic()
         env = dict(os.environ, SANVIO_LOOP="1") if which else None  # so sessions.py leaves the loop's agents to this log
-        try:
-            proc = subprocess.Popen(cmd, cwd=str(cwd or self.root), shell=shell, env=env,
-                                    stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                    encoding="utf-8", errors="replace", **own_group())
-        except FileNotFoundError:
-            said = "command not found: {}".format(cmd if shell else cmd[0])
-            self.debug("{} wasn't found".format(name), self.current)
-            return (127, "", said) if apart else (127, said)
-        child = self.dir / "child"
-        if which:
-            self.record_child(child, proc.pid, which, cmd, cwd or self.root, shell, self.current)
-        try:
-            out, err = proc.communicate(stdin, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            end_group(proc.pid)
-            proc.communicate()
-            said = "timed out after {}s".format(timeout)
-            self.debug("{} timed out after {}s".format(name, timeout), self.current)
-            return (124, "", said) if apart else (124, said)
-        except BaseException:
-            end_group(proc.pid)
-            proc.wait()
-            raise
-        finally:
+        with ExitStack() as files:
+            # A detached child can hold a pipe open indefinitely. Windows pipe readers also
+            # withhold partial output until EOF. Capture timed commands in private temporary files.
+            stdout = stderr = subprocess.PIPE
+            if timeout is not None:
+                stdout = files.enter_context(tempfile.TemporaryFile())
+                stderr = files.enter_context(tempfile.TemporaryFile())
+            try:
+                proc = subprocess.Popen(cmd, cwd=str(cwd or self.root), shell=shell, env=env,
+                                        stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                                        stdout=stdout, stderr=stderr, text=True,
+                                        encoding="utf-8", errors="replace", **own_group())
+            except FileNotFoundError:
+                said = "command not found: {}".format(cmd if shell else cmd[0])
+                self.debug("{} wasn't found".format(name), self.current)
+                return (127, "", said) if apart else (127, said)
+            child = self.dir / "child"
             if which:
-                child.unlink(missing_ok=True)
-        self.debug("ran {}: exit {} in {:.1f}s".format(name, proc.returncode, time.monotonic() - began), self.current)
-        if apart:
-            return proc.returncode, out or "", err or ""
-        return proc.returncode, (out or "") + (err or "")
+                self.record_child(child, proc.pid, which, cmd, cwd or self.root, shell, self.current)
+            try:
+                out, err = proc.communicate(stdin, timeout=timeout)
+                code = proc.returncode
+                self.debug("ran {}: exit {} in {:.1f}s".format(name, code, time.monotonic() - began), self.current)
+            except subprocess.TimeoutExpired:
+                end_group(proc.pid)
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    self.debug("{} did not exit after its group was stopped".format(name), self.current)
+                code = TimeoutCode(124)
+            except BaseException:
+                end_group(proc.pid)
+                proc.wait()
+                raise
+            finally:
+                if which:
+                    child.unlink(missing_ok=True)
+            if timeout is not None:
+                out, err = snapshot_output(stdout), snapshot_output(stderr)
+            if isinstance(code, TimeoutCode):
+                said = "timed out after {}s".format(timeout)
+                self.debug("{} {}".format(name, said), self.current)
+                err += ("\n" if out or err else "") + said
+            return (code, out or "", err or "") if apart else (code, (out or "") + (err or ""))
 
     def git(self, *args, cwd=None):
         return self.sh(["git"] + list(args), cwd=cwd)
@@ -685,7 +711,8 @@ class Loop:
         elif number is not None and cost_budget(self.cfg)[0] is not None and number not in self.costless:
             self.costless.add(number)
             self.log("BUDGET", "{} reported no cost, so max_issue_cost_usd can't see its spend".format(which), number)
-        return code, said
+        # A JSON result can hide earlier diagnostics and the timeout message on stderr.
+        return code, said if code == 0 else out
 
     def tested(self):
         """Whether the loop runs tests: test_command set to something other than blanks."""
@@ -919,7 +946,7 @@ class Loop:
             self.hooks("post:build", number)
             if self.halt(number, "before round {}'s tests".format(round_no), tree):
                 return
-            self.mark(number, step="VALIDATE")
+            self.mark(number, step="VALIDATE", tests=None, review=None)
             why = self.hooks("pre:validate", number)
             if why:
                 return self.block(number, why, rounds=round_no, fix=FIX_MACHINE)
@@ -938,16 +965,35 @@ class Loop:
 
                 if self.halt(number, "before round {}'s review".format(round_no), tree):
                     return
-                over = self.over_budget(number)
-                if over:
-                    return self.block(number, over, rounds=round_no, fix=FIX_BUDGET)
-                rcode, review = self.agent("reader_agent", review_prompt(plan, diff, tout or "(no output)", tcode), tree)
-            self.discard_edits(tree, number, "REVIEW", "reviewer")
-            (folder / "review.md").write_text(review, encoding="utf-8")
-            verdict = parse_verdict(review) if rcode == 0 else "FIX"
+                timed_out = isinstance(tcode, TimeoutCode)
+                if not timed_out:
+                    over = self.over_budget(number)
+                    if over:
+                        return self.block(number, over, rounds=round_no, fix=FIX_BUDGET)
+                    prompt = review_prompt(plan, diff, tout or "(no output)", tcode)
+                    rcode, review = self.agent("reader_agent", prompt, tree)
 
-            passed = tcode in (0, None) and verdict == "PASS"
+            # Keep the previous evidence until validation has an outcome, even if stopped during tests.
+            if timed_out:
+                (folder / "review.md").unlink(missing_ok=True)
+                (folder / "review-error.txt").unlink(missing_ok=True)
+                self.discard_edits(tree, number, "CLEANUP", "the tests or a hook")
+                why = "tests timed out after {}s".format(self.cfg["test_timeout"])
+                return self.validation_failure(number, round_no, problems, "timed out", why)
+
+            self.discard_edits(tree, number, "REVIEW", "reviewer")
             tests = "passed" if tcode == 0 else "skipped" if tcode is None else "failed ({})".format(tcode)
+            if rcode != 0:
+                (folder / "review-error.txt").write_text(review, encoding="utf-8")
+                (folder / "review.md").unlink(missing_ok=True)
+                why = ("reviewer timed out after {}s".format(self.cfg["agent_timeout"])
+                       if isinstance(rcode, TimeoutCode) else "reviewer failed (exit {})".format(rcode))
+                return self.validation_failure(number, round_no, problems, tests, why)
+
+            (folder / "review.md").write_text(review, encoding="utf-8")
+            (folder / "review-error.txt").unlink(missing_ok=True)
+            verdict = parse_verdict(review)
+            passed = tcode in (0, None) and verdict == "PASS"
             self.log("VALIDATE", "round {} tests {} review {}".format(
                 round_no, tests, verdict), number)
             self.mark(number, tests=tests, review=verdict)
@@ -956,16 +1002,25 @@ class Loop:
                 return self.block(number, why, rounds=round_no, fix=FIX_MACHINE)
             if passed:
                 return self.scale(issue, branch, round_no, problems)
-            problems.append("round {}: {}".format(
-                round_no, findings(review) if rcode == 0 else "review did not run"))
+            problems.append("round {}: {}".format(round_no, findings(review)))
 
         self.lesson(number, self.cfg["max_rounds"], problems, passed=False)
         self.block(number, "still failing after {} rounds, see {}/issue-{}/".format(
             self.cfg["max_rounds"], self.where(), number), rounds=self.cfg["max_rounds"])
 
+    def validation_failure(self, number, round_no, problems, tests, why):
+        """Validation ended without a verdict. A rebuild can't fix the machine that ran it."""
+        self.mark(number, tests=tests, review=None)
+        if self.halt(number, "after round {}'s validation".format(round_no)):
+            return
+        self.log("VALIDATE", "round {} failed: {}".format(round_no, why), number)
+        problems.append("round {}: {}".format(round_no, why))
+        self.lesson(number, round_no, problems, passed=False)
+        self.block(number, why, rounds=round_no, fix=FIX_MACHINE)
+
     def discard_edits(self, tree, number, step, who):
         if self.git("status", "--porcelain", cwd=tree)[1].strip():
-            self.git("checkout", "--", ".", cwd=tree)
+            self.git("restore", "--source=HEAD", "--staged", "--worktree", "--", ".", cwd=tree)
             self.git("clean", "-fdq", cwd=tree)
             self.log(step, "{} edited files; discarded".format(who), number)
 

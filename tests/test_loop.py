@@ -142,7 +142,8 @@ elif "You are the reviewer" in prompt:
         open("sneaky.txt", "w").write("x")
     verdict = open(os.path.join(state, "verdict")).read().strip()
     out.append("Looks right." if verdict == "PASS" else "feature.txt is wrong.")
-    out.append("VERDICT: " + verdict)
+    if verdict:
+        out.append("VERDICT: " + verdict)
 else:
     open("feature.txt", "w").write("done")
     out.append("Added feature.txt.")
@@ -155,6 +156,9 @@ if os.path.exists(cost):
                       "total_cost_usd": float(open(cost).read())}))
 else:
     print("\\n".join(out))
+if "You are the reviewer" in prompt and os.path.exists(os.path.join(state, "fail-review")):
+    print("reviewer unavailable", file=sys.stderr)
+    sys.exit(3)
 """
 
 GH = """#!/usr/bin/env python3
@@ -848,6 +852,112 @@ class CodeHost(CodeHost):
         self.assertFalse((tree / "sneaky.txt").exists())
         self.assertNotIn("sneaky.txt", (self.work / ".loop" / "issue-12" / "diff.patch").read_text())
 
+    def expire_after_output(self, reviewer=False, occurrence=1):
+        """Run real commands, then simulate a deadline with their output ready to drain.
+        The process group is already gone. Its actual termination has a separate test."""
+        communicate = subprocess.Popen.communicate
+
+        def expire(proc, input=None, timeout=None):
+            nonlocal occurrence
+            out, err = communicate(proc, input, timeout)
+            target = (input or "").startswith("You are the reviewer") if reviewer else proc.args == self.cfg["test_command"]
+            if timeout is not None and target:
+                occurrence -= 1
+                if occurrence == 0:
+                    raise subprocess.TimeoutExpired(proc.args, timeout, output=out, stderr=err)
+            return out, err
+
+        with mock.patch.object(subprocess.Popen, "communicate", expire), mock.patch.object(loop, "end_group") as end:
+            self.assertEqual(self.go(), 0)
+        end.assert_called_once()
+
+    def assert_validation_block(self, rounds, tests, reason):
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["round"], row["tests"], row["review"]), ("blocked", rounds, tests, None))
+        self.assertIn(reason, row["note"])
+        self.assertEqual([step_of(line) for line in self.lines()].count("BUILD"), rounds)
+        self.assertEqual([e["round"] for e in self.events("post:validate")], list(range(1, rounds)))
+        self.assertEqual([(e["outcome"], e["round"], e["review"]) for e in self.events("post:issue")],
+                         [("blocked", rounds, None)])
+        self.assertIn("issue edit 12 --add-label loop-blocked", self.calls())
+        self.assertIn("issue edit 12 --remove-label loop-ready", self.calls())
+        self.assertIn(reason, self.comments()[-1])
+        self.assertIn("fix what stopped it on the machine", self.comments()[-1])
+        self.assertFalse(any(c.startswith("pr create") for c in self.calls()))
+        self.assertEqual(git(self.work, "ls-remote", "origin", "loop/issue-12").stdout, "")
+        folder = self.work / ".loop" / "issue-12"
+        self.assertIn("feature.txt", (folder / "diff.patch").read_text())
+        self.assertFalse((folder / "review.md").exists())
+        self.assertEqual(list(folder.parent.glob("child*")), [])
+        lessons = (folder.parent / "lessons.md").read_text()
+        self.assertEqual(lessons.count("## "), 1)
+        self.assertIn(reason, lessons)
+        return folder
+
+    def test_a_test_timeout_after_a_fix_skips_review_and_clears_the_old_verdict(self):
+        (self.state / "record-prompts").write_text("")
+        (self.state / "verdict").write_text("FIX")
+        code = "open('leftover.txt', 'w').close(); print('partial test output')"
+        self.cfg.update(max_rounds=3, test_command='"{}" -c "{}"'.format(sys.executable, code))
+        self.hook("post:validate")
+        self.hook("post:issue")
+        self.expire_after_output(occurrence=2)
+        folder = self.assert_validation_block(2, "timed out", "tests timed out")
+        self.assertEqual(sum("You are the reviewer" in p for p in self.prompts()), 1)
+        self.assertFalse((Path(self.cfg["worktree_dir"]) / "issue-12" / "leftover.txt").exists())
+        self.assertIn("feature.txt is wrong.", (folder.parent / "lessons.md").read_text())
+        output = (folder / "test-output.txt").read_text()
+        self.assertIn("partial test output", output)
+        self.assertIn("timed out", output)
+
+    def test_a_test_timeout_discards_staged_edits_and_additions(self):
+        self.cfg["test_command"] = ("echo changed > README.md && echo new > staged.txt"
+                                    " && git add README.md staged.txt && echo files staged")
+        self.expire_after_output()
+        tree = Path(self.cfg["worktree_dir"]) / "issue-12"
+        self.assertEqual(self.status()["issues"][0]["state"], "blocked")
+        self.assertEqual(git(tree, "status", "--porcelain").stdout, "")
+        self.assertEqual((tree / "README.md").read_text(), "hi")
+        self.assertFalse((tree / "staged.txt").exists())
+
+    def test_a_reviewer_exiting_nonzero_after_pass_blocks_and_keeps_diagnostics(self):
+        (self.state / "fail-review").write_text("")
+        (self.state / "reviewer-edits").write_text("")
+        self.hook("post:validate")
+        self.hook("post:issue")
+        self.assertEqual(self.go(), 0)
+        folder = self.assert_validation_block(1, "passed", "reviewer failed (exit 3)")
+        self.assertIn("VERDICT: PASS", (folder / "review-error.txt").read_text())
+        self.assertIn("reviewer unavailable", (folder / "reader_agent.stderr.txt").read_text())
+        self.assertNotIn("reviewer unavailable", self.comments()[-1])
+        self.assertFalse((Path(self.cfg["worktree_dir"]) / "issue-12" / "sneaky.txt").exists())
+
+    def test_a_reviewer_timeout_blocks_even_after_pass(self):
+        self.hook("post:validate")
+        self.hook("post:issue")
+        self.expire_after_output(reviewer=True)
+        folder = self.assert_validation_block(1, "passed", "reviewer timed out")
+        self.assertIn("VERDICT: PASS", (folder / "review-error.txt").read_text())
+        self.assertIn("timed out", (folder / "reader_agent.stderr.txt").read_text())
+
+    def test_an_explicit_test_exit_124_still_gets_reviewed_and_retried(self):
+        (self.state / "record-prompts").write_text("")
+        code = "import sys; print('timed out after {}s'); sys.exit(124)".format(self.cfg["test_timeout"])
+        self.cfg["test_command"] = '"{}" -c "{}"'.format(sys.executable, code)
+        self.go()
+        self.assertEqual(sum("the tests exited 124" in p for p in self.prompts()), 2)
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["round"], row["tests"], row["review"]),
+                         ("blocked", 2, "failed (124)", "PASS"))
+        self.assertIn("still failing after 2 rounds", row["note"])
+
+    def test_a_successful_reviewer_without_a_verdict_still_retries_as_fix(self):
+        (self.state / "verdict").write_text("")
+        self.go()
+        row = self.status()["issues"][0]
+        self.assertEqual((row["round"], row["review"]), (2, "FIX"))
+        self.assertIn("still failing after 2 rounds", row["note"])
+
     def test_an_agents_reply_is_its_stdout_and_its_stderr_is_kept_beside_it(self):
         # codex exec prints its reply on stdout and its session on stderr: the reply alone is what the next agent
         # reads, and the verdict comes from it, not from a VERDICT line in the session.
@@ -987,6 +1097,17 @@ class CodeHost(CodeHost):
         (self.state / "record-prompts").write_text("")
         self.stop_during("tests")
         self.assertFalse(any("You are the reviewer" in p for p in self.prompts()))
+
+    def test_a_stop_during_tests_keeps_previous_review_evidence(self):
+        folder = self.work / ".loop" / "issue-12"
+        folder.mkdir(parents=True)
+        (folder / "review.md").write_text("prior review")
+        (folder / "review-error.txt").write_text("prior diagnostics")
+        self.stop_during("tests")
+        row = self.status()["issues"][0]
+        self.assertEqual((row["state"], row["review"]), ("stopped", None))
+        self.assertEqual((folder / "review.md").read_text(), "prior review")
+        self.assertEqual((folder / "review-error.txt").read_text(), "prior diagnostics")
 
     def test_the_run_after_a_stop_keeps_what_was_committed_and_opens_the_pull_request(self):
         for during in ("build", "tests", "review", "pre:scale"):
@@ -1241,6 +1362,28 @@ class TestChildren(unittest.TestCase):
         code, out = self.runner.sh([sys.executable, str(self.family), str(self.pids)], timeout=3)
         self.assertEqual(code, 124, out)
         self.assertTrue(self.gone(self.grandchild()), "the grandchild outlived the timeout")
+
+    def test_a_timeout_keeps_flushed_bytes_when_the_exception_has_no_output(self):
+        # A timed-out Windows communicate() can provide neither stream.
+        cmd = ["reader"]
+        proc = mock.Mock(pid=123)
+        proc.communicate.side_effect = subprocess.TimeoutExpired(cmd, 30)
+
+        def start(*args, **kwargs):
+            os.write(kwargs["stdout"].fileno(), b"partial reply\xc3")
+            os.write(kwargs["stderr"].fileno(), b"diagnostic")
+            return proc
+
+        with mock.patch.object(subprocess, "Popen", side_effect=start), mock.patch.object(loop, "end_group") as end:
+            code, out, err = self.runner.sh(cmd, timeout=30, which="reader_agent", apart=True)
+        end.assert_called_once_with(proc.pid)
+        proc.communicate.assert_called_once_with(None, timeout=30)
+        proc.wait.assert_called_once_with(timeout=1)
+        self.assertIsInstance(code, loop.TimeoutCode)
+        self.assertEqual(out, "partial reply\ufffd")
+        self.assertIn("diagnostic", err)
+        self.assertIn("timed out after 30s", err)
+        self.assertFalse((self.runner.dir / "child").exists())
 
     @unittest.skipIf(loop.on_windows(), "process groups are POSIX")
     def test_each_command_runs_in_a_process_group_of_its_own(self):

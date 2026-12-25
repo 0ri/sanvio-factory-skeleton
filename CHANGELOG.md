@@ -7,6 +7,20 @@ Any noticeable change gets an entry at the top, in the same change: something
 new, something that works differently, something that moved, or anything
 someone has to act on.
 
+## 2026-12-25 · Stop rebuilding when validation cannot run
+
+The loop now blocks an issue as soon as tests time out or the reviewer times
+out or exits nonzero, even if it printed PASS. Ordinary test failures still
+get a review and a chance to retry. Stopping during tests preserves the prior
+review. Validation cleanup now covers staged edits, and a detached child holding
+an output pipe open can no longer stall the loop after a timeout.
+
+Files: `scripts/loop.py`, `tests/test_loop.py`, `README.md`,
+`docs/specs/001-skeleton/SPEC.md`.
+
+**Do:** no setup change. For a blocked run, check `test-output.txt` or
+`review-error.txt` in `.loop/issue-N/` before you put the issue back.
+
 ## 2026-12-25 · Get me started, whether or not you write code
 
 Say "get me started" and the new `orientation` skill asks what you'd like to hand
