@@ -7,6 +7,19 @@ Any noticeable change gets an entry at the top, in the same change: something
 new, something that works differently, something that moved, or anything
 someone has to act on.
 
+## 2026-12-25 · The loop checks that the issue is open before pushing
+
+If the final tracker check fails or returns an unknown state, the loop blocks
+the issue and keeps the commit and worktree locally. If the tracker can't
+confirm the label changes, the loop exits with code 1 before polling again.
+It skips closed issues. Only a confirmed open issue gets a push and a pull request.
+
+Files: `scripts/loop.py`, `tests/test_loop.py`.
+
+**Do:** If this check blocks an issue, restore tracker access and confirm the
+issue is still open. Check that `loop-blocked` is off and `loop-ready` is on.
+Restart the loop if it stopped.
+
 ## 2026-12-25 · Get me started, whether or not you write code
 
 Say "get me started" and the new `orientation` skill asks what you'd like to hand
