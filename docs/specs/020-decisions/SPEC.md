@@ -59,6 +59,7 @@ choices into account, because it didn't.
 ./factory decisions like "Merge now or wait?" --option "Merge now" --option "Wait"
 ./factory decisions add ...     # an answer given in ordinary text; the agent runs this
 ./factory decisions score       # how often the closest choices matched the next one
+./factory decisions page        # all of it as a page: every choice, how much is stored, how good each check is
 ./factory decisions delete 12   # one record; --all for every one
 ./factory decisions off
 ./factory decisions use astra ergo   # which models are asked; `use none` for no model
@@ -76,7 +77,7 @@ list of the extension's own: the check before a commit knows only two shapes.
 
 The project is the folder under `projects/` the session is in, or the factory itself.
 A session at the factory's root can't be told apart by project. So `like` and `ask` note
-the project the agent named, and the answer to the same question, with the same options,
+the project the agent named, and the answer to the same question in that session, with the same options,
 is filed under it. An answer to a question the agent didn't check goes under the factory.
 
 Whether it's on is the hook's presence in the person's own settings, and nothing in
@@ -155,8 +156,8 @@ guidance and not a check.
 
 `score` goes through the record in order. For each choice it looks up only the earlier
 ones and compares the answer with what was chosen, next to a plain rule: always take
-the recommendation. Both are counted on the same choices, and words the person typed
-count against both. Someone who nearly always does will find the plain rule hard to
+the recommendation. Both are counted on the same choices, and an answer
+that was only typed is left out, since nothing can tell whether it agrees. Someone who nearly always does will find the plain rule hard to
 beat, and `score` says so rather than showing one number that looks good.
 
 ## Affected Areas
@@ -181,6 +182,7 @@ The core needs no change.
 | REQ-012 | Unwanted | If a chosen model isn't cleared for the project, then no model shall be asked, and the reply shall say why. |
 | REQ-013 | Unwanted | If a model fails, is slow or gives no readable pick, then the others' picks shall still be shown, with why that one has none. |
 | REQ-014 | Ubiquitous | `score` shall give each model's result beside always taking the recommendation, under REQ-005's rule for too few. |
+| REQ-015 | Event-Driven | When a person runs `page`, a page shall open with every choice in pages, how much is stored, how many of each choice's closest earlier ones went the same way, histograms of that and of when the choices were made, and `score`'s figures. |
 | REQ-009 | Event-Driven | When a line is added, lines older than the set number of days shall be dropped. |
 
 ## Acceptance Criteria
@@ -194,6 +196,7 @@ The core needs no change.
 | AC-005 | REQ-006, REQ-007 | Adding it leaves the settings as they were; a deleted record is gone from the file and the lookup | unit tests |
 | AC-007 | REQ-008, REQ-009 | `add` with an answer that isn't one of the options, and with recording off; a line a day too old and one a day short of it | unit tests |
 | AC-008 | REQ-010 to REQ-014, SEC-005 | Stand-in models: one, another, both; agreeing and not; one that fails, one that's slow, one not installed; a project it isn't cleared for | unit tests |
+| AC-010 | REQ-015, SEC-007 | A made-up record gives known counts and `score`'s own figures; markup in a question stays text; the page goes when a choice in it is deleted or dropped | unit tests, and a look in a browser |
 | AC-009 | Goal 5 | Two real models each give a readable pick on a made-up question, one by a command and one on Bedrock | live, on Pat's yes to the cost |
 | AC-006 | Goal 2 | In a real session, a recommendation close to three past choices carries the line, and the line is right | live, one short session, on Pat's yes to the cost |
 
@@ -215,6 +218,7 @@ The core needs no change.
 | SEC-004 | A past yes, or a model's pick, shall never count as a yes to anything now. |
 | SEC-005 | Text shaped like a secret shall be taken out before a model gets it, and a model's reply shall be shown as quoted data on one line. |
 | SEC-006 | A model's settings shall hold no key. Each command uses the sign-in it already has. |
+| SEC-007 | The page shall be readable by its owner only, load and send nothing, show every text as text, and be deleted when a choice in it is. |
 
 ## Privacy and Compliance Requirements
 
