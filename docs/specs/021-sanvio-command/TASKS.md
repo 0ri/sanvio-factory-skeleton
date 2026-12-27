@@ -1,6 +1,6 @@
 ---
 spec: SPEC-021
-status: ready
+status: in-progress
 created: 2026-12-26
 updated: 2026-12-26
 ---
@@ -13,11 +13,11 @@ Test first in every task. All of it is in `SanvioLabs/sanvio` unless it says oth
 
 ## Phase 1: Handing over
 
-- [ ] T001 The repo, private, with CI on Linux, macOS and Windows and `main` protected. On Pat's yes to creating it
+- [x] T001 The repo, private, with CI on Linux, macOS and Windows and `main` protected. On Pat's yes to creating it
   - Requirements: Q3, Q4, NFR-001
   - Depends on: None
   - Verification: `go vet ./... && go test ./...` passes in CI on all three
-- [ ] T002 Find the machine's Python, and start a factory's `cli.py` with everything passed through
+- [x] T002 Find the machine's Python, and start a factory's `cli.py` with everything passed through
   - Requirements: REQ-012, REQ-013, REQ-018, SEC-003, FS-001, FS-003, NFR-002, AC-006, AC-008
   - Depends on: T001
   - Verification: `go test -run 'Python|Handover' ./...`, and the timing in CI's log
@@ -25,30 +25,31 @@ Test first in every task. All of it is in `SanvioLabs/sanvio` unless it says oth
   - Requirements: AC-007
   - Depends on: T002
   - Verification: `go test -run Interrupt ./...`, and by hand on the Windows PC
-- [ ] T004 The list of factories: the nearest listed one runs, an unlisted one asks, no terminal refuses
+  - Open: macOS and Linux are tested. Ctrl-C on the Windows PC, by hand, is still to do
+- [x] T004 The list of factories: the nearest listed one runs, an unlisted one asks, no terminal refuses
   - Requirements: REQ-014, REQ-015, SEC-001, FS-005, PRIV-001, AC-009
   - Depends on: T002
   - Verification: `go test -run Factories ./...`
-- [ ] T005 No factory, one from before 2027.01, help, the version, and no network for any of them
+- [x] T005 No factory, one from before 2027.01, help, the version, and no network for any of them
   - Requirements: REQ-016, REQ-017, REQ-019, AC-010
   - Depends on: T004
   - Verification: `go test -run 'Missing|Help|Offline' ./...`
 
 ## Phase 2: Installing
 
-- [ ] T006 The checks, all reported together with their fixes, and nothing changed
+- [x] T006 The checks, all reported together with their fixes, and nothing changed
   - Requirements: REQ-001, REQ-010, REQ-021, REQ-022, SEC-002, SEC-004, AC-001
   - Depends on: T001
   - Verification: `go test -run Checks ./...`
-- [ ] T007 The questions, the options, the plan, and what happens with no terminal
+- [x] T007 The questions, the options, the plan, and what happens with no terminal
   - Requirements: REQ-002, REQ-004, REQ-011, AC-002, AC-014
   - Depends on: T006
   - Verification: `go test -run Plan ./...`
-- [ ] T008 The steps, `loop.json` included, ending in `check` and what to do next
+- [x] T008 The steps, `loop.json` included, ending in `check` and what to do next
   - Requirements: REQ-003, REQ-005, REQ-006, REQ-007, AC-003, AC-016
   - Depends on: T007
   - Verification: `go test -run Steps ./...`
-- [ ] T009 Stopping at any step, and picking up from there
+- [x] T009 Stopping at any step, and picking up from there
   - Requirements: REQ-008, REQ-009, REQ-010, FS-004, AC-005
   - Depends on: T008
   - Verification: `go test -run Resume ./...`
@@ -56,13 +57,15 @@ Test first in every task. All of it is in `SanvioLabs/sanvio` unless it says oth
   - Requirements: AC-004, AC-005, AC-015
   - Depends on: T005, T009
   - Verification: the two factories' remotes, labels, default repo and history, side by side
+  - Open: done live on 2026-12-26 from `staging`, one straight through in 11 seconds and one with its push refused, then finished; the two match. Matching one made by hand is tested against a make-believe GitHub, and still to do on the real one
 
 ## Phase 3: Packages
 
-- [ ] T011 `release.yml`: every system's build, the `.deb` and `.rpm`, checksums and the signed record, held for approval
+- [x] T011 `release.yml`: every system's build, the `.deb` and `.rpm`, checksums and the signed record, held for approval
   - Requirements: SEC-005, NFR-001
   - Depends on: T005, T009
   - Verification: a trial run that builds every file and publishes nothing
+  - Note: the approval is set up once the repo is public. No version tag before that
 - [ ] T012 The tap and its formula. On Pat's yes to creating the repo
   - Requirements: SEC-006, AC-013
   - Depends on: T011
@@ -71,6 +74,7 @@ Test first in every task. All of it is in `SanvioLabs/sanvio` unless it says oth
   - Requirements: FS-002, AC-013
   - Depends on: T012
   - Verification: the output of each install and of `sanvio --version`
+  - Open: Homebrew on a Mac gave no warning, unsigned. The Linux packages are tried in CI. A clean Mac account is still to do
 - [ ] T014 The Windows zip on the Windows PC, from a local winget entry
   - Requirements: AC-006, AC-007, AC-013
   - Depends on: T011
@@ -79,12 +83,14 @@ Test first in every task. All of it is in `SanvioLabs/sanvio` unless it says oth
   - Requirements: SEC-001 to SEC-006
   - Depends on: T010, T013, T014
   - Verification: the review's report
+  - Open: two reviews ran on 2026-12-26, one for correctness and one for security, and what they found in the code is fixed. The release settings are T016's. Another look is due after T013 and T014 if they change the code
 
 ## Phase 4: Out, on or after January 26, 2027
 
 - [ ] T016 The repo and the tap made public, and the first release. On Pat's yes, once 2027.01 is out
   - Requirements: AC-013, NFR-003
   - Depends on: T015
+  - Before the tag: one live install without `--ref`, which can't work until 2027.01, and SEC-005's three settings, in place and read back
   - Verification: each command in the spec's table, on a clean machine
 - [ ] T017 The winget entry sent to Microsoft. On Pat's yes
   - Requirements: AC-013
