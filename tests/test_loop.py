@@ -276,7 +276,7 @@ class LoopCase(unittest.TestCase):
         self.tmp.cleanup()
 
     def lines(self):
-        return (self.work / ".loop" / "loop.log").read_text().splitlines()
+        return (self.work / ".loop" / "loop.log").read_text(encoding="utf-8").splitlines()
 
     def status(self):
         return json.loads((self.work / ".loop" / "status.json").read_text())
@@ -1348,13 +1348,13 @@ if event["round"] == 1:
     def test_a_closed_pr_can_be_requeued(self):
         runner, tree, tip = self.opened()
         (self.state / "pr-state").write_text("CLOSED " + tip)
-        runner.tidy()
+        self.check_tidy(runner, "CLEANUP")
         self.assertEqual(runner.discover()["number"], 12)
 
     def test_a_retained_remote_branch_blocks_a_fresh_retry_before_any_agent(self):
         runner, tree, tip = self.opened()
         (self.state / "pr-state").write_text("CLOSED " + tip)
-        runner.tidy()
+        self.check_tidy(runner, "CLEANUP")
         self.assertFalse(tree.exists())
         branch = "loop/issue-12"
         origin = self.work.parent / "origin.git"
@@ -1913,6 +1913,7 @@ if event["round"] == 1:
 
     # -- tidy: a merged or closed pull request's checkout goes --
 
+    @mock.patch.dict("os.environ", SANVIO_LOG_LEVEL="info")
     def opened(self):
         """Run issue 12 to its pull request. Returns (the Loop, its checkout, the branch's tip)."""
         self.assertEqual(self.go(), 0)
@@ -1923,6 +1924,15 @@ if event["round"] == 1:
     def branches(self):
         return git(self.work, "branch", "--list", "loop/issue-12").stdout.strip()
 
+    def check_tidy(self, runner, *events):
+        """Check both copies of each expected event without printing it in a passing suite."""
+        before = len(self.lines())
+        with contextlib.redirect_stdout(io.StringIO()) as console:
+            runner.tidy()
+        added = self.lines()[before:]
+        self.assertEqual(console.getvalue().splitlines(), added)
+        self.assertEqual([step_of(line) for line in added], list(events), added)
+
     def test_a_merged_or_closed_pull_requests_checkout_and_branch_are_removed(self):
         for state in ("MERGED", "CLOSED"):
             with self.subTest(state=state):
@@ -1930,7 +1940,7 @@ if event["round"] == 1:
                 self.setUp()
                 runner, tree, tip = self.opened()
                 (self.state / "pr-state").write_text("{} {}".format(state, tip))
-                runner.tidy()
+                self.check_tidy(runner, "CLEANUP")
                 self.assertFalse(tree.exists())
                 self.assertEqual(self.branches(), "")
                 self.assertEqual(self.status()["issues"][0]["state"], state.lower())
@@ -1951,7 +1961,7 @@ if event["round"] == 1:
         runner, tree, tip = self.opened()
         os.replace(tree, tree.with_name("gone"))
         (self.state / "pr-state").write_text("MERGED " + tip)
-        runner.tidy()
+        self.check_tidy(runner, "CLEANUP")
         self.assertEqual(self.branches(), "")
 
     def test_an_unpushed_commit_stays_even_when_its_checkout_is_gone(self):
@@ -1962,7 +1972,7 @@ if event["round"] == 1:
         newer = git(tree, "rev-parse", "HEAD").stdout.strip()
         git(self.work, "worktree", "remove", str(tree))
         (self.state / "pr-state").write_text("MERGED " + tip)
-        runner.tidy()
+        self.check_tidy(runner, "KEPT")
         self.assertEqual(git(self.work, "rev-parse", "loop/issue-12").stdout.strip(), newer)
         self.assertIn("KEPT loop/issue-12 has commits its pull request doesn't", self.lines()[-1])
 
@@ -1970,7 +1980,7 @@ if event["round"] == 1:
         runner, tree, tip = self.opened()
         git(self.work, "worktree", "remove", str(tree))
         (self.state / "pr-state").write_text("CLOSED " + "f" * 40)
-        runner.tidy()
+        self.check_tidy(runner, "KEPT")
         self.assertEqual(self.branches(), "loop/issue-12")
         self.assertIn("KEPT", self.lines()[-1])
 
@@ -1979,20 +1989,20 @@ if event["round"] == 1:
         other = tree.with_name("other")
         git(self.work, "worktree", "move", str(tree), str(other))
         (self.state / "pr-state").write_text("MERGED " + tip)
-        runner.tidy()
+        self.check_tidy(runner, "KEPT")
         self.assertEqual(self.status()["issues"][0]["state"], "pr")
         self.assertTrue(other.exists())
         self.assertIn("KEPT", self.lines()[-1])
         git(self.work, "worktree", "remove", str(other))
         self.assertEqual(self.branches(), "loop/issue-12")
-        runner.tidy()
+        self.check_tidy(runner, "CLEANUP")
         self.assertEqual(self.branches(), "")
         self.assertEqual(self.status()["issues"][0]["state"], "merged")
 
     def test_an_open_pull_requests_checkout_stays(self):
         runner, tree, tip = self.opened()
         (self.state / "pr-state").write_text("OPEN {}".format(tip))
-        runner.tidy()
+        self.check_tidy(runner)
         self.assertTrue(tree.exists())
         self.assertEqual(self.status()["issues"][0]["state"], "pr")
 
@@ -2000,8 +2010,8 @@ if event["round"] == 1:
         runner, tree, tip = self.opened()
         (tree / "notes.txt").write_text("a person's notes")
         (self.state / "pr-state").write_text("MERGED {}".format(tip))
-        runner.tidy()
-        runner.tidy()
+        self.check_tidy(runner, "KEPT")
+        self.check_tidy(runner)
         self.assertTrue((tree / "notes.txt").exists())
         kept = [l for l in self.lines() if step_of(l) == "KEPT"]
         self.assertEqual(len(kept), 1)
@@ -2013,7 +2023,7 @@ if event["round"] == 1:
         git(tree, "add", "-A")
         git(tree, "commit", "-q", "-m", "after the pull request")
         (self.state / "pr-state").write_text("MERGED {}".format(tip))
-        runner.tidy()
+        self.check_tidy(runner, "KEPT")
         self.assertTrue(tree.exists())
         self.assertIn("#12 KEPT loop/issue-12 has commits its pull request doesn't", self.lines()[-1])
 

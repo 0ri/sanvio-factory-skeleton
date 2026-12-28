@@ -11,6 +11,16 @@ The few changes people would take a release for also say, in one plain sentence,
 what they get: **In short:**, on a line of its own above *Files*. The docs site's
 *Coming next* page puts those first.
 
+## 2026-12-28 · Check the messages from simulated failures in the tests
+
+The skeleton's tests now check the console messages from simulated
+checkout cleanup, unknown adapters and blocked hooks. A passing run
+no longer prints those messages as if they happened in your factory.
+
+Files: `tests/test_loop.py`, `tests/test_adapters.py`, `tests/test_gateway.py`.
+
+**Do:** nothing. The test command and the loop’s review rules are unchanged.
+
 ## 2026-12-28 · The reviewer reads the whole change
 
 In a change over 60,000 characters, the reviewer was given only the end and

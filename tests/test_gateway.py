@@ -529,9 +529,18 @@ class Hooks(Gate):
         self.call(job_hooks=[self.hook("pre:invoke", "open({!r}, 'a').write('job')".format(order))])
         self.assertEqual((self.root / "order.txt").read_text(), "factoryjob")
 
+    @contextlib.contextmanager
+    def blocked_hook(self, at, job):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            with self.assertRaisesRegex(gateway.Refused, "the {} hook failed".format(at)) as caught:
+                yield
+        self.assertNotIn("hook-", str(caught.exception))
+        self.assertEqual(err.getvalue(), "WARN the {} hook failed (exit 3): see its entry in the hooks list. "
+                         "Its output is in {}\n".format(at, self.calls / (job + ".hooks.log")))
+
     def test_a_block_before_a_hand_off_stops_the_next_job(self):
         self.add(self.hook("pre:handoff", "sys.exit(3)", on_fail="block", **{"for": "workflows"}))
-        with self.assertRaisesRegex(gateway.Refused, "pre:handoff"):
+        with self.blocked_hook("pre:handoff", "intake"):
             gateway.invoke("workflows", "intake", "chat", request="p:intake", parent="report-1", steps=self.STEPS)
         line = json.loads((self.calls / "intake.jsonl").read_text())
         self.assertEqual((line["outcome"], line["step"]), ("refused", "pre:handoff"))
@@ -541,10 +550,9 @@ class Hooks(Gate):
             with self.subTest(at=at):
                 self.factory = []
                 self.add(self.hook(at, "sys.exit(3)", on_fail="block", **{"for": "workflows"}))
-                with self.assertRaisesRegex(gateway.Refused, "the {} hook failed".format(at)) as caught:
+                with self.blocked_hook(at, "report"):
                     run = self.call()
                     gateway.at(run, at)
-                self.assertNotIn("hook-", str(caught.exception))
                 line = self.log()[-1]
                 self.assertEqual((line["outcome"], line["step"]), ("refused", at))
                 self.assertEqual(self.state()["open"], {})
